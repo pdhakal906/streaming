@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+
+  <body>
+    <h2>Viewer</h2>
+    <video id="video" autoplay playsinline style="width:100%; border:1px solid #ccc;"></video>
+
+    <script>
+      const ws = new WebSocket(`wss://${location.host}`);
+      const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+      const pc = new RTCPeerConnection(rtcConfig);
+      let pendingCandidates = [];
+
+      const video = document.getElementById('video');
+      pc.ontrack = e => {
+        console.log('Viewer got track', e);
+        video.srcObject = e.streams[0];
+      };
+
+      pc.onicecandidate = e => {
+        console.log('Viewer ICE candidate', e.candidate);
+        if (e.candidate) ws.send(JSON.stringify({ type: "candidate", candidate: e.candidate }));
+      };
+
+      // helper: add any buffered remote candidates once pc is ready
+      async function drainPendingCandidates() {
+        while (pendingCandidates.length) {
+          const c = pendingCandidates.shift();
+          try { await pc.addIceCandidate(new RTCIceCandidate(c)); }
+          catch (err) { console.warn('addIceCandidate viewer error', err); }
+        }
+      }
+
+      ws.onmessage = async (event) => {
+        // Handle binary data (Blob)
+        let data;
+        if (event.data instanceof Blob) {
+          const text = await event.data.text();
+          data = JSON.parse(text);
+        } else {
+          data = JSON.parse(event.data);
+        }
+
+        if (data.type === "offer") {
+          console.log('Viewer received offer');
+          await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+          await drainPendingCandidates();
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          console.log('Viewer sending answer');
+          ws.send(JSON.stringify({ type: "answer", answer }));
+        } else if (data.type === "candidate" && data.candidate) {
+          console.log('Viewer received remote candidate');
+          if (pc.remoteDescription && pc.remoteDescription.type) {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } else {
+            pendingCandidates.push(data.candidate);
+          }
+        }
+      };
+    </script>
+  </body>
+
+</html>
